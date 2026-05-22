@@ -78,7 +78,6 @@ class Solution:
 
 if __name__ == "__main__":
     solution = Solution()
-    # Example 1 has incorrect output. It should be 5, not 4.
     print(solution.number_to_roman(101))
     print(solution.number_to_roman(-1))
     print(solution.number_to_roman(8))
