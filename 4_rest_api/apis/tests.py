@@ -194,6 +194,16 @@ class ClassroomDetailTests(BaseAPITestCase):
         self.assertEqual(len(response.data['teachers']), 0)
         self.assertEqual(len(response.data['students']), 0)
 
+    def test_update_classroom(self):
+        data = {'school': self.school.id, 'grade': 5, 'room': 3}
+        response = self.client.put(
+            f'/api/v1/classrooms/{self.classroom.id}/', data, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.classroom.refresh_from_db()
+        self.assertEqual(self.classroom.grade, 5)
+        self.assertEqual(self.classroom.room, 3)
+
     def test_delete_classroom(self):
         classroom = self.make_classroom(grade=3)
         response = self.client.delete(f'/api/v1/classrooms/{classroom.id}/')
@@ -291,6 +301,24 @@ class TeacherDetailTests(BaseAPITestCase):
         classroom_ids = {c['id'] for c in response.data['classrooms']}
         self.assertEqual(classroom_ids, {self.classroom.id, extra_classroom.id})
 
+    def test_update_teacher(self):
+        extra_classroom = self.make_classroom(grade=2)
+        teacher = self.make_teacher()
+        data = {
+            'classrooms': [self.classroom.id, extra_classroom.id],
+            'first_name': 'Updated',
+            'last_name': 'Name',
+            'gender': 'male',
+        }
+        response = self.client.put(
+            f'/api/v1/teachers/{teacher.id}/', data, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        teacher.refresh_from_db()
+        self.assertEqual(teacher.first_name, 'Updated')
+        self.assertEqual(set(teacher.classroom.values_list('id', flat=True)),
+                         {self.classroom.id, extra_classroom.id})
+
     def test_delete_teacher(self):
         teacher = self.make_teacher()
         response = self.client.delete(f'/api/v1/teachers/{teacher.id}/')
@@ -380,8 +408,151 @@ class StudentDetailTests(BaseAPITestCase):
         self.assertEqual(response.data['classroom']['id'], self.classroom.id)
         self.assertEqual(response.data['classroom']['grade'], self.classroom.grade)
 
+    def test_update_student(self):
+        other_classroom = self.make_classroom(grade=2)
+        student = self.make_student()
+        data = {
+            'classroom': other_classroom.id,
+            'first_name': 'Updated',
+            'last_name': 'Name',
+            'gender': 'female',
+        }
+        response = self.client.put(
+            f'/api/v1/students/{student.id}/', data, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        student.refresh_from_db()
+        self.assertEqual(student.first_name, 'Updated')
+        self.assertEqual(student.classroom_id, other_classroom.id)
+
     def test_delete_student(self):
         student = self.make_student()
         response = self.client.delete(f'/api/v1/students/{student.id}/')
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(Student.objects.filter(id=student.id).exists())
+
+
+class BoundaryTests(BaseAPITestCase):
+    NONEXISTENT_ID = 99999
+
+    # Missing required fields
+
+    def test_create_school_missing_fields_returns_400(self):
+        response = self.client.post('/api/v1/schools/', {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('name', response.data)
+
+    def test_create_classroom_missing_fields_returns_400(self):
+        response = self.client.post('/api/v1/classrooms/', {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('school', response.data)
+
+    def test_create_teacher_missing_fields_returns_400(self):
+        response = self.client.post('/api/v1/teachers/', {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('first_name', response.data)
+
+    def test_create_student_missing_fields_returns_400(self):
+        response = self.client.post('/api/v1/students/', {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('classroom', response.data)
+
+    # Field value constraints
+
+    def test_create_school_short_name_too_long_returns_400(self):
+        data = {'name': 'Test', 'short_name': 'X' * 21, 'address': '1 St'}
+        response = self.client.post('/api/v1/schools/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('short_name', response.data)
+
+    def test_create_teacher_invalid_gender_returns_400(self):
+        data = {
+            'classrooms': [self.classroom.id],
+            'first_name': 'Alice',
+            'last_name': 'Smith',
+            'gender': 'invalid_value',
+        }
+        response = self.client.post('/api/v1/teachers/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('gender', response.data)
+
+    def test_create_student_invalid_gender_returns_400(self):
+        data = {
+            'classroom': self.classroom.id,
+            'first_name': 'Bob',
+            'last_name': 'Jones',
+            'gender': 'invalid_value',
+        }
+        response = self.client.post('/api/v1/students/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('gender', response.data)
+
+    # Non-existent related object references
+
+    def test_create_classroom_with_nonexistent_school_returns_400(self):
+        data = {'school': self.NONEXISTENT_ID, 'grade': 1, 'room': 1}
+        response = self.client.post('/api/v1/classrooms/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('school', response.data)
+
+    def test_create_teacher_with_nonexistent_classroom_returns_400(self):
+        data = {
+            'classrooms': [self.NONEXISTENT_ID],
+            'first_name': 'Alice',
+            'last_name': 'Smith',
+            'gender': 'female',
+        }
+        response = self.client.post('/api/v1/teachers/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('classrooms', response.data)
+
+    def test_create_student_with_nonexistent_classroom_returns_400(self):
+        data = {
+            'classroom': self.NONEXISTENT_ID,
+            'first_name': 'Bob',
+            'last_name': 'Jones',
+            'gender': 'male',
+        }
+        response = self.client.post('/api/v1/students/', data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('classroom', response.data)
+
+    # Non-existent resource
+
+    def test_retrieve_nonexistent_school_returns_404(self):
+        response = self.client.get(f'/api/v1/schools/{self.NONEXISTENT_ID}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_retrieve_nonexistent_classroom_returns_404(self):
+        response = self.client.get(f'/api/v1/classrooms/{self.NONEXISTENT_ID}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_retrieve_nonexistent_teacher_returns_404(self):
+        response = self.client.get(f'/api/v1/teachers/{self.NONEXISTENT_ID}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_retrieve_nonexistent_student_returns_404(self):
+        response = self.client.get(f'/api/v1/students/{self.NONEXISTENT_ID}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_nonexistent_resource_returns_404(self):
+        response = self.client.delete(f'/api/v1/schools/{self.NONEXISTENT_ID}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    # Filters with no matches
+
+    def test_filter_by_nonexistent_school_returns_empty_list(self):
+        response = self.client.get(f'/api/v1/students/?school={self.NONEXISTENT_ID}')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
+
+    def test_filter_by_nonexistent_classroom_returns_400(self):
+        # classroom uses ModelChoiceFilter (auto-generated), which validates the ID
+        # exists — unlike the school NumberFilter which silently returns an empty list.
+        response = self.client.get(f'/api/v1/teachers/?classroom={self.NONEXISTENT_ID}')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_filter_name_icontains_no_match_returns_empty_list(self):
+        response = self.client.get('/api/v1/schools/?name__icontains=zzznomatch')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
